@@ -46,3 +46,47 @@ describe("Homepage hand-picked product widgets hide sold-out products", () => {
     expect(byType.editorPicks.content.map((i) => i.title)).toEqual(["Picked In Stock"]);
   });
 });
+
+describe("Editor's Picks in categories mode", () => {
+  const Category = require("../../src/models/Category");
+
+  beforeEach(async () => {
+    await Homepage.deleteMany({});
+  });
+
+  it("keeps the picked order, drops deleted/inactive categories, and uses the current image", async () => {
+    const tag = `${Date.now()}`;
+    const [rompers, towels, hidden] = await Category.create([
+      { name: "Rompers", code: `rompers-${tag}`, slug: `rompers-${tag}`, isActive: true, image: "new-rompers.jpg" },
+      { name: "Towels", code: `towels-${tag}`, slug: `towels-${tag}`, isActive: true },
+      { name: "Hidden", code: `hidden-${tag}`, slug: `hidden-${tag}`, isActive: false },
+    ]);
+    const pick = (c, image) => ({ id: String(c._id), name: c.name, slug: `/category/${c.slug}`, image });
+
+    await Homepage.create({
+      block_type: "editorPicks",
+      enabled: true,
+      order: 1,
+      title: "Shop by category",
+      pickType: "categories",
+      content: [],
+      categoryPicks: [
+        pick(towels, "towels-saved.jpg"),
+        { id: String(new mongoose.Types.ObjectId()), name: "Deleted", slug: "/category/gone", image: "x.jpg" },
+        pick(hidden, "hidden.jpg"),
+        pick(rompers, "old-rompers.jpg"),
+      ],
+    });
+
+    const res = await request(app).get("/api/v1/homepage");
+    expect(res.status).toBe(200);
+    const block = res.body.data.find((w) => w.block_type === "editorPicks");
+    expect(block.pickType).toBe("categories");
+    // Admin's order kept; deleted and inactive categories dropped.
+    expect(block.categoryPicks.map((c) => c.name)).toEqual(["Towels", "Rompers"]);
+    // Current cover image wins; the saved copy is the fallback.
+    expect(block.categoryPicks[0].image).toBe("towels-saved.jpg");
+    expect(block.categoryPicks[1].image).toBe("new-rompers.jpg");
+    expect(block.categoryPicks[1].slug).toBe(`/category/${rompers.slug}`);
+  });
+});

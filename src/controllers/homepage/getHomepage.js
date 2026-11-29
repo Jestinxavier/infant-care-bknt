@@ -14,6 +14,39 @@ const CACHE_TTL_SECONDS = 5 * 60;
 const PRODUCT_LIST_BLOCKS = new Set(["productSlider", "editorPicks"]);
 
 /**
+ * Editor's Picks can show categories instead of products (`pickType:
+ * "categories"`, picks in `categoryPicks`). The block keeps a copy of each
+ * category from when it was picked, so: drop categories that were deleted or
+ * deactivated since (their page would be empty / not found), and use the
+ * category's current image (a later cover change should show up). The
+ * admin's order and card names are kept.
+ */
+const refreshEditorCategoryPicks = async (homepageData, mongoose) => {
+  const widgets = homepageData.filter(
+    (w) =>
+      w.block_type === "editorPicks" &&
+      w.pickType === "categories" &&
+      Array.isArray(w.categoryPicks)
+  );
+  if (widgets.length === 0) return;
+
+  const ids = widgets
+    .flatMap((w) => w.categoryPicks.map((c) => c?.id))
+    .filter((id) => id && mongoose.Types.ObjectId.isValid(String(id)));
+  const Category = require("../../models/Category");
+  const live = await Category.find({ _id: { $in: ids }, isActive: true })
+    .select("_id image")
+    .lean();
+  const liveById = new Map(live.map((c) => [String(c._id), c]));
+
+  widgets.forEach((widget) => {
+    widget.categoryPicks = widget.categoryPicks
+      .filter((c) => c && liveById.has(String(c.id)))
+      .map((c) => ({ ...c, image: liveById.get(String(c.id)).image || c.image || null }));
+  });
+};
+
+/**
  * Get homepage data from MongoDB
  * @route   GET /api/v1/homepage
  * @desc    Fetch all homepage data
@@ -77,6 +110,8 @@ const getHomepage = async (req, res) => {
         });
       }
     }
+
+    await refreshEditorCategoryPicks(homepageData, mongoose);
 
     if (!homepageData || homepageData.length === 0) {
       return res.status(404).json({
