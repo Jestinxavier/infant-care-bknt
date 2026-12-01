@@ -72,6 +72,17 @@ const errorMiddleware = (err, req, res, next) => {
     return res.status(apiError.statusCode).json(apiError.toJSON());
   }
 
+  // Any other error that carries a client-error status (4xx) — e.g. from a
+  // library or a plain Error with `status` set — answers with that status
+  // instead of becoming a 500.
+  if (statusCode >= 400 && statusCode < 500) {
+    return res.status(statusCode).json({
+      success: false,
+      message: err.message || "Request failed",
+      statusCode,
+    });
+  }
+
   // Default to 500 server error
   const apiError = ApiError.internal(
     process.env.NODE_ENV === "production"

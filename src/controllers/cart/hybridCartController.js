@@ -60,6 +60,28 @@ const invalidateCartSettings = () => cacheDel(CART_SETTINGS_CACHE_KEY);
  * - Everything else: 500 with errorType + message
  * Stack traces are included only outside production.
  */
+/**
+ * Two requests for the same cart can overlap (e.g. the cart page loading
+ * while a quantity changes): each loads the cart, recalculates it and saves,
+ * and the second save is rejected with a VersionError — which reached the
+ * shopper as a failed request (and the error log as a 500). For handlers that
+ * are safe to repeat (reading the cart; setting a quantity to a fixed value),
+ * reload the cart and run the handler once more.
+ * Returns true when the request was retried (the retry sends the response).
+ */
+const retryAfterCartConflict = async (req, res, error, handler) => {
+  if (error?.name !== "VersionError" || req.cartConflictRetried || !req.cart?._id) {
+    return false;
+  }
+  req.cartConflictRetried = true;
+  const fresh = await Cart.findById(req.cart._id);
+  if (!fresh) return false;
+  logger.info(`[cart] save conflict on ${fresh.cartId}; retrying once with the latest cart`);
+  req.cart = fresh;
+  await handler(req, res);
+  return true;
+};
+
 const sendCartError = (req, res, error) => {
   void logError(error, {
     source: "cart/hybridCartController",
@@ -884,6 +906,7 @@ const getCart = async (req, res) => {
       isValid,
     });
   } catch (error) {
+    if (await retryAfterCartConflict(req, res, error, getCart)) return;
     logger.error("❌ Error getting cart:", error);
     sendCartError(req, res, error);
   }
@@ -1101,6 +1124,8 @@ const addItem = async (req, res) => {
       cart: formatted,
     });
   } catch (error) {
+    // The failed save stored nothing, so re-adding on the fresh cart is right.
+    if (await retryAfterCartConflict(req, res, error, addItem)) return;
     logger.error("❌ Error adding item:", error);
     sendCartError(req, res, error);
   }
@@ -1238,6 +1263,8 @@ const updateItem = async (req, res) => {
       cart: formatted,
     });
   } catch (error) {
+    // Safe to repeat: the quantity is set to a fixed value, not incremented.
+    if (await retryAfterCartConflict(req, res, error, updateItem)) return;
     logger.error("❌ Error updating item:", error);
     sendCartError(req, res, error);
   }
@@ -1384,6 +1411,7 @@ const removeItem = async (req, res) => {
       cart: formatted,
     });
   } catch (error) {
+    if (await retryAfterCartConflict(req, res, error, removeItem)) return;
     logger.error("❌ Error removing item:", error);
     sendCartError(req, res, error);
   }
@@ -1431,6 +1459,7 @@ const clearCart = async (req, res) => {
       cart: formatted,
     });
   } catch (error) {
+    if (await retryAfterCartConflict(req, res, error, clearCart)) return;
     logger.error("❌ Error clearing cart:", error);
     sendCartError(req, res, error);
   }
@@ -2440,6 +2469,8 @@ const applyCoupon = async (req, res) => {
       message: "Coupon applied successfully",
     });
   } catch (error) {
+    // Applying only reads coupon/order data; the coupon is used up at order time.
+    if (await retryAfterCartConflict(req, res, error, applyCoupon)) return;
     logger.error("❌ Error applying coupon:", error);
     sendCartError(req, res, error);
   }
@@ -2522,6 +2553,7 @@ const removeCoupon = async (req, res) => {
       message: "Coupon removed successfully",
     });
   } catch (error) {
+    if (await retryAfterCartConflict(req, res, error, removeCoupon)) return;
     logger.error("❌ Error removing coupon:", error);
     sendCartError(req, res, error);
   }

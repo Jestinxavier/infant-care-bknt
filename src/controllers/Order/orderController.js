@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const Order = require("../../models/Order");
 const Address = require("../../models/Address");
+const { toAddressFields } = require("../../utils/addressInput");
 const Payment = require("../../models/Payment");
 const Product = require("../../models/Product");
 const Cart = require("../../models/Cart");
@@ -77,6 +78,15 @@ const releaseStockUpdates = async (stockUpdates) => {
 
   await Product.bulkWrite(operations, { ordered: true });
 };
+
+/**
+ * True for a MongoDB transaction error that is safe to retry from the start:
+ * the server labels it TransientTransactionError (e.g. a write conflict), so
+ * the transaction was rolled back and nothing was saved.
+ */
+const isRetryableTransactionError = (error) =>
+  typeof error?.hasErrorLabel === "function" &&
+  error.hasErrorLabel("TransientTransactionError");
 
 /**
  * Create Order with MongoDB Transactions
@@ -846,10 +856,13 @@ const createOrder = async (req, res) => {
       if (!newAddress) {
         throw { code: "ADDRESS_REQUIRED", message: "Shipping address is required for guest checkout" };
       }
-      shippingAddressData = newAddress;
+      shippingAddressData = toAddressFields(newAddress);
       finalAddressId = null;
     } else if (!addressId && newAddress) {
-      const address = new Address({ userId, ...newAddress });
+      // The browser's address form carries empty `_id` / `userId` fields;
+      // only the address details are taken, and the owner is the signed-in
+      // user (the empty userId used to overwrite it and fail every order).
+      const address = new Address({ ...toAddressFields(newAddress), userId });
       const savedAddress = await address.save({ session });
       finalAddressId = savedAddress._id;
       shippingAddressData = savedAddress.toObject();
@@ -1191,10 +1204,28 @@ const createOrder = async (req, res) => {
     });
   } catch (error) {
     await session.abortTransaction();
+
+    // Two orders touching the same product at the same moment (or a double
+    // tap on "Place order") can hit a write conflict while stock is reduced.
+    // MongoDB labels these TransientTransactionError: the transaction was
+    // rolled back, nothing was saved, and running it again is the documented
+    // fix. Everything before the transaction only reads (or re-checks an
+    // earlier Razorpay attempt), so the whole request is retried once.
+    if (isRetryableTransactionError(error) && !req.orderTransactionRetried) {
+      req.orderTransactionRetried = true;
+      logger.warn("[orders] transaction write conflict; retrying the order once", {
+        cartId: req.body?.cartId || null,
+      });
+      return createOrder(req, res);
+    }
+
     void logError(error, {
       source: "orders/orderController.createOrder",
       req,
-      statusCode: error.statusCode || (error.code ? 400 : 500),
+      // Our own business errors carry a string code (OUT_OF_STOCK, ...) and
+      // are the shopper's 400s. Database errors carry a NUMBER (112 write
+      // conflict, ...) and are real server failures — they were logged as 400.
+      statusCode: error.statusCode || (typeof error.code === "string" ? 400 : 500),
       metadata: {
         stage: "order_creation",
         orderId,
@@ -1282,3 +1313,4 @@ const createOrder = async (req, res) => {
 };
 
 module.exports = createOrder;
+module.exports.isRetryableTransactionError = isRetryableTransactionError;

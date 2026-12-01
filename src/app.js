@@ -5,6 +5,7 @@ const helmet = require("helmet");
 const cookieParser = require("cookie-parser");
 const mongoSanitize = require("express-mongo-sanitize");
 const dotenv = require("dotenv");
+const ApiError = require("./core/ApiError");
 
 // Load backend env files explicitly so startup does not depend on the
 // current working directory.
@@ -71,7 +72,10 @@ const corsOptions = {
     }
 
     require("./utils/logger").warn(`CORS blocked: ${origin}`);
-    callback(new Error("Not allowed by CORS"));
+    // 403, not a plain Error: a request from another site (usually a scanner
+    // probing paths like /v1/graphql) is the caller's problem, not a server
+    // fault. A plain Error became a 500 and filled the error log.
+    callback(ApiError.forbidden("Not allowed by CORS"));
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],

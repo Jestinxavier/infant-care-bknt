@@ -1,6 +1,7 @@
 const Address = require("../../models/Address");
 const logger = require("../../utils/logger");
 const { parseIndianPhone } = require("../../utils/phone");
+const { toAddressFields } = require("../../utils/addressInput");
 
 const updateAddress = async (req, res) => {
   try {
@@ -21,8 +22,10 @@ const updateAddress = async (req, res) => {
       return res.status(403).json({ success: false, message: "Forbidden" });
     }
 
-    // Strip userId from updateData to prevent mass assignment
-    const { userId: _removed, ...safeUpdateData } = updateData;
+    // Only address details: never the owner, the id or timestamps from the
+    // request (an empty `_id`/`userId` from the address form made the order
+    // checkout fail — same guard here).
+    const safeUpdateData = toAddressFields(updateData);
 
     // Only when the phone is part of this update (e.g. not for "set default")
     if (Object.prototype.hasOwnProperty.call(safeUpdateData, "phone")) {
